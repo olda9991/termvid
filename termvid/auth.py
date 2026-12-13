@@ -5,7 +5,10 @@ works with the project's Python (which has no ``requests`` module).
 """
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -154,25 +157,106 @@ def is_logged_in():
     return get_access_token() is not None
 
 
-def browser_cookie_paths():
-    """Return candidate browser cookie DB paths."""
+CHROMIUM_BASES = [
+    ("chrome", "Google Chrome", os.path.join(os.path.expanduser("~"), ".config", "google-chrome")),
+    ("chromium", "Chromium", os.path.join(os.path.expanduser("~"), ".config", "chromium")),
+    ("edge", "Microsoft Edge", os.path.join(os.path.expanduser("~"), ".config", "microsoft-edge")),
+    ("brave", "Brave", os.path.join(os.path.expanduser("~"), ".config", "BraveSoftware", "Brave-Browser")),
+    ("vivaldi", "Vivaldi", os.path.join(os.path.expanduser("~"), ".config", "vivaldi")),
+    ("opera", "Opera", os.path.join(os.path.expanduser("~"), ".config", "opera")),
+    ("opera-gx", "Opera GX", os.path.join(os.path.expanduser("~"), ".config", "opera-gx")),
+]
+
+YTDLP_BROWSER = {
+    "chrome": "chrome",
+    "chromium": "chromium",
+    "edge": "edge",
+    "brave": "brave",
+    "vivaldi": "vivaldi",
+    "opera": "opera",
+    # Opera GX is Chromium-based; use chromium decryption + its profile path.
+    "opera-gx": "chromium",
+}
+
+
+def _chromium_profiles(base):
+    """Return profile dirs inside a chromium user-data dir that contain a Cookies DB."""
+    out = []
+    if not os.path.isdir(base):
+        return out
+    default_dir = os.path.join(base, "Default")
+    if os.path.exists(os.path.join(default_dir, "Cookies")):
+        out.append(default_dir)
+    try:
+        for name in sorted(os.listdir(base)):
+            if name.startswith("Profile "):
+                pdir = os.path.join(base, name)
+                if os.path.exists(os.path.join(pdir, "Cookies")):
+                    out.append(pdir)
+    except FileNotFoundError:
+        pass
+    if os.path.exists(os.path.join(base, "Cookies")) and base not in out:
+        out.append(base)
+    return out
+
+
+def browser_cookie_profiles():
+    """Return a list of dicts describing detected browser cookie stores.
+
+    Each dict has keys: key, browser, label, path, ytdlp.
+    """
     home = os.path.expanduser("~")
-    cands = []
+    out = []
     # Firefox
     ff_base = os.path.join(home, ".mozilla", "firefox")
     if os.path.isdir(ff_base):
-        for name in os.listdir(ff_base):
-            p = os.path.join(ff_base, name, "cookies.sqlite")
-            if os.path.exists(p):
-                cands.append(("firefox", p))
-    # Chrome
-    chrome = os.path.join(home, ".config", "google-chrome", "Default", "Cookies")
-    if os.path.exists(chrome):
-        cands.append(("chrome", chrome))
-    chromium = os.path.join(home, ".config", "chromium", "Default", "Cookies")
-    if os.path.exists(chromium):
-        cands.append(("chromium", chromium))
-    return cands
+        try:
+            for name in sorted(os.listdir(ff_base)):
+                p = os.path.join(ff_base, name, "cookies.sqlite")
+                if os.path.exists(p):
+                    out.append({
+                        "key": "firefox",
+                        "browser": "Firefox",
+                        "label": f"Firefox ({name})",
+                        "path": os.path.join(ff_base, name),
+                        "ytdlp": "firefox",
+                    })
+        except FileNotFoundError:
+            pass
+    # Chromium-based
+    for key, display, base in CHROMIUM_BASES:
+        for prof in _chromium_profiles(base):
+            pname = os.path.basename(prof)
+            if pname == base or pname == "":
+                pname = "Default"
+            label = f"{display} ({pname})"
+            out.append({
+                "key": key,
+                "browser": display,
+                "label": label,
+                "path": prof,
+                "ytdlp": YTDLP_BROWSER.get(key, "chromium"),
+            })
+    return out
+
+
+def browser_cookie_paths():
+    """Backwards-compatible alias returning (kind, path) tuples."""
+    return [(p["key"], p["path"]) for p in browser_cookie_profiles()]
+
+
+def _count_cookies(path):
+    n = 0
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                n += 1
+    except FileNotFoundError:
+        pass
+    return n
 
 
 def import_firefox_cookies(db_path, domains=("youtube.com", "google.com")):
@@ -209,6 +293,62 @@ def import_cookies_file(src_path):
     import shutil
     shutil.copy2(src_path, COOKIES_FILE)
     return os.path.getsize(COOKIES_FILE)
+
+
+def _is_chromium_profile(profile):
+    return profile.get("key") != "firefox"
+
+
+def import_browser_profile(profile, keyrings=None):
+    """Import cookies from a detected browser profile using yt-dlp.
+
+    Returns the number of cookies written to the cookies file.
+    """
+    ensure()
+    ytdlp = shutil.which("yt-dlp")
+    if not ytdlp:
+        return 0
+    yt_name = profile.get("ytdlp") or profile.get("key") or "chromium"
+    profile_path = profile.get("path")
+    is_chromium = _is_chromium_profile(profile)
+    if keyrings is None:
+        if is_chromium:
+            keyrings = [None, "gnomekeyring", "kwallet6", "kwallet5", "kwallet", "basictext"]
+        else:
+            keyrings = [None]
+    best_count = 0
+    best_file = None
+    tmpdir = tempfile.mkdtemp(prefix="termvid_cookies_")
+    try:
+        for kr in keyrings:
+            spec = yt_name
+            if kr:
+                spec = f"{yt_name}+{kr}"
+            if profile_path:
+                spec = f"{spec}:{profile_path}"
+            out_path = os.path.join(tmpdir, f"cookies_{kr or 'default'}.txt")
+            try:
+                os.remove(out_path)
+            except FileNotFoundError:
+                pass
+            cmd = [ytdlp, "--cookies-from-browser", spec, "--cookies", out_path,
+                   "--skip-download", "--no-playlist", "--quiet", "--no-warnings",
+                   "https://www.youtube.com"]
+            try:
+                subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+            except Exception:
+                pass
+            c = _count_cookies(out_path)
+            if c > best_count:
+                best_count = c
+                best_file = out_path
+            if c >= 100:
+                break
+        if best_file and best_count > 0:
+            shutil.copy2(best_file, COOKIES_FILE)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    return best_count
 
 
 def cookies_path():

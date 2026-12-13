@@ -12,7 +12,7 @@ from .player import play
 from .wallpaper import set_wallpaper, stop_wallpaper
 from .auth import (load_client, save_client, is_logged_in, account_info,
                    build_auth_url, exchange_code, clear_token,
-                   browser_cookie_paths, import_firefox_cookies,
+                   browser_cookie_paths, browser_cookie_profiles, import_firefox_cookies,
                    import_cookies_file, cookies_path)
 from .youtube import (channel_info, post_comment, upload_video, list_my_videos,
                       search_videos)
@@ -66,6 +66,7 @@ def main(argv=None):
     as_.add_parser("logout", help="Log out")
     ai = as_.add_parser("import-cookies", help="Import browser cookies")
     ai.add_argument("--file", help="cookies.txt path")
+    ai.add_argument("--browser", help="Browser name to import (e.g. opera, edge)")
     ac = as_.add_parser("submit-code", help="Submit OAuth code")
     ac.add_argument("code")
 
@@ -207,8 +208,10 @@ def main(argv=None):
             if info:
                 print(json.dumps(info, indent=2))
             # cookies
-            paths = browser_cookie_paths()
-            print("browser cookie DBs:", paths)
+            profiles = browser_cookie_profiles()
+            print("browser cookie profiles:")
+            for p in profiles:
+                print("  ", p["label"], "->", p["path"])
             cp = cookies_path()
             print("cookies file:", cp)
             return 0
@@ -221,14 +224,23 @@ def main(argv=None):
                 n = import_cookies_file(args.file)
                 print("imported bytes:", n)
                 return 0
-            paths = browser_cookie_paths()
-            for kind, p in paths:
-                if kind == "firefox":
-                    n = import_firefox_cookies(p)
-                    print(f"imported {n} cookies from {p}")
-                    return 0
-            print("No supported browser cookie DB found.")
-            return 1
+            from .auth import import_browser_profile
+            profiles = browser_cookie_profiles()
+            if not profiles:
+                print("No supported browser cookie store found.")
+                return 1
+            if getattr(args, "browser", None):
+                q = args.browser.lower()
+                profs = [p for p in profiles if q in p["key"].lower() or q in p["browser"].lower() or q in p["label"].lower()]
+                if not profs:
+                    print("No matching browser profile found.")
+                    return 1
+                prof = profs[0]
+            else:
+                prof = next((p for p in profiles if p["key"] == "firefox"), profiles[0])
+            n = import_browser_profile(prof)
+            print(f"imported {n} cookies from {prof['label']}")
+            return 0 if n > 0 else 1
         print("Use: account login|status|logout|import-cookies|submit-code")
         return 0
 

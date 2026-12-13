@@ -10,6 +10,7 @@ from textual.containers import Container, Horizontal, Vertical, ScrollableContai
 from textual.widgets import (
     Header, Footer, Static, Button, Input, Select, Checkbox, Label,
     ListView, ListItem, RichLog, TabbedContent, TabPane, DataTable,
+    DirectoryTree,
 )
 from textual import on
 
@@ -20,12 +21,25 @@ from .player import play, find_mpv
 from .wallpaper import set_wallpaper, stop_wallpaper
 from .auth import (load_client, save_client, load_token, clear_token,
                    is_logged_in, account_info, build_auth_url, exchange_code,
-                   browser_cookie_paths, import_firefox_cookies, import_cookies_file,
-                   cookies_path)
+                   browser_cookie_profiles, import_browser_profile,
+                   import_cookies_file, cookies_path)
 from .youtube import (channel_info, post_comment, upload_video, list_my_videos,
                       search_videos)
 from .gifmaker import make_gif
 from .ytdown import download, gif_to_mp4
+
+MEDIA_EXTS = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".gif", ".mpg", ".mpeg",
+              ".flv", ".wmv", ".m4v", ".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+
+
+class MediaTree(DirectoryTree):
+    """Directory tree that only shows folders and media files."""
+    def filter_paths(self, paths):
+        out = []
+        for p in paths:
+            if p.is_dir() or p.suffix.lower() in MEDIA_EXTS:
+                out.append(p)
+        return out
 
 
 class TermvidApp(App):
@@ -70,6 +84,7 @@ class TermvidApp(App):
         return Container(
             Static("Play a video in the terminal", classes="title"),
             Input(placeholder="file path or URL", id="play_src"),
+            MediaTree(os.path.expanduser("~"), id="play_tree"),
             Select([("tct (truecolor blocks)", "tct"), ("caca (ASCII)", "caca")],
                    value="tct", id="play_mode"),
             Checkbox("Loop", id="play_loop"),
@@ -95,6 +110,7 @@ class TermvidApp(App):
         return Container(
             Static("Wallpaper", classes="title"),
             Input(placeholder="image/video path", id="wp_path"),
+            MediaTree(os.path.expanduser("~"), id="wp_tree"),
             Button("Set wallpaper", id="wp_set"),
             Button("Stop wallpaper", id="wp_stop"),
             Static(id="wp_status"),
@@ -113,7 +129,12 @@ class TermvidApp(App):
             Static("Paste authorization code:"),
             Input(placeholder="code from browser", id="auth_code"),
             Button("Submit code", id="submit_code"),
-            Button("Import browser cookies", id="import_cookies"),
+            Static("Browser cookies:"),
+            Select([], prompt="Select browser profile", id="browser_select"),
+            Button("Import selected browser cookies", id="import_browser"),
+            Static("Or import a cookies.txt file:"),
+            Input(placeholder="path to cookies.txt", id="cookies_file_path"),
+            Button("Import cookies.txt", id="import_cookies_file"),
             Button("Show account", id="show_account"),
             Button("Logout", id="logout"),
             RichLog(id="acc_log", markup=True),
@@ -130,6 +151,7 @@ class TermvidApp(App):
             Button("Post comment", id="yt_post_comment"),
             Static("Upload video:"),
             Input(placeholder="file path", id="yt_up_file"),
+            MediaTree(os.path.expanduser("~"), id="yt_up_tree"),
             Input(placeholder="title", id="yt_up_title"),
             Input(placeholder="description", id="yt_up_desc"),
             Select([("private", "private"), ("unlisted", "unlisted"), ("public", "public")],
@@ -153,6 +175,7 @@ class TermvidApp(App):
         return Container(
             Static("Make a GIF", classes="title"),
             Input(placeholder="source video", id="gif_src"),
+            MediaTree(os.path.expanduser("~"), id="gif_tree"),
             Input(placeholder="output gif path", id="gif_out"),
             Input(placeholder="start seconds (0)", id="gif_start"),
             Input(placeholder="duration seconds (5)", id="gif_dur"),
@@ -182,6 +205,7 @@ class TermvidApp(App):
         self._refresh_themes()
         self._refresh_config()
         self._refresh_account()
+        self._refresh_browsers()
 
     # ---- helpers ----
     def _log(self, widget_id, msg):
@@ -214,7 +238,35 @@ class TermvidApp(App):
         else:
             st.update("Status: not logged in")
 
+    def _refresh_browsers(self):
+        try:
+            sel = self.query_one("#browser_select", Select)
+        except Exception:
+            return
+        profs = browser_cookie_profiles()
+        self._browser_profiles = profs
+        opts = [(p["label"], i) for i, p in enumerate(profs)]
+        sel.set_options(opts)
+        if opts:
+            sel.value = opts[0][1]
+
     # ---- events ----
+    @on(DirectoryTree.FileSelected, "#play_tree")
+    def play_tree_select(self, event):
+        self.query_one("#play_src", Input).value = str(event.path)
+
+    @on(DirectoryTree.FileSelected, "#wp_tree")
+    def wp_tree_select(self, event):
+        self.query_one("#wp_path", Input).value = str(event.path)
+
+    @on(DirectoryTree.FileSelected, "#gif_tree")
+    def gif_tree_select(self, event):
+        self.query_one("#gif_src", Input).value = str(event.path)
+
+    @on(DirectoryTree.FileSelected, "#yt_up_tree")
+    def yt_up_tree_select(self, event):
+        self.query_one("#yt_up_file", Input).value = str(event.path)
+
     @on(Button.Pressed, "#play_btn")
     def play_btn(self, event):
         src = self.query_one("#play_src", Input).value.strip()
@@ -314,22 +366,35 @@ class TermvidApp(App):
         except Exception as e:
             self._log("acc_log", f"Login failed: {e}")
 
-    @on(Button.Pressed, "#import_cookies")
-    def import_cookies(self, event):
-        paths = browser_cookie_paths()
-        if not paths:
-            self._log("acc_log", "No browser cookie DB found. Export cookies.txt manually and place at ~/.config/termvid/cookies.txt")
+    @on(Button.Pressed, "#import_browser")
+    def import_browser_btn(self, event):
+        try:
+            idx = int(self.query_one("#browser_select", Select).value)
+        except Exception:
+            self._log("acc_log", "Select a browser profile first.")
             return
-        for kind, p in paths:
-            if kind == "firefox":
-                n = import_firefox_cookies(p)
-                self._log("acc_log", f"Imported {n} cookies from Firefox: {p}")
-                return
-        # fallback: copy first
-        import os as _os
-        src = paths[0][1]
-        import_cookies_file(src)
-        self._log("acc_log", f"Copied cookie DB reference: {src} (may be encrypted)")
+        profs = getattr(self, "_browser_profiles", None) or browser_cookie_profiles()
+        if idx < 0 or idx >= len(profs):
+            self._log("acc_log", "Select a browser profile first.")
+            return
+        prof = profs[idx]
+        self._log("acc_log", f"Importing from {prof['label']}...")
+        self.run_worker(lambda: self._do_import_browser(prof), thread=True)
+
+    def _do_import_browser(self, prof):
+        n = import_browser_profile(prof)
+        self.call_from_thread(self._log, "acc_log", f"Imported {n} cookies from {prof['label']}")
+        self.call_from_thread(self._refresh_account)
+
+    @on(Button.Pressed, "#import_cookies_file")
+    def import_cookies_file_btn(self, event):
+        src = self.query_one("#cookies_file_path", Input).value.strip()
+        if not src:
+            self._log("acc_log", "Enter a cookies.txt path.")
+            return
+        n = import_cookies_file(src)
+        self._log("acc_log", f"Imported {n} bytes from {src}")
+        self._refresh_account()
 
     @on(Button.Pressed, "#show_account")
     def show_account(self, event):

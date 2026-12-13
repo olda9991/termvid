@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="termvid",
-    version="2.1.0",
+    version="2.2.0",
     description="Watch videos in your terminal. Theme your stuff. Set wallpapers. TUI, Google login, comments, uploads, GIFs.",
     author="olda9991",
     packages=find_packages(),
