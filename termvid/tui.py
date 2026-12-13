@@ -25,6 +25,7 @@ from .auth import (load_client, save_client, load_token, clear_token,
 from .youtube import (channel_info, post_comment, upload_video, list_my_videos,
                       search_videos)
 from .gifmaker import make_gif
+from .ytdown import download, gif_to_mp4
 
 
 class TermvidApp(App):
@@ -137,6 +138,14 @@ class TermvidApp(App):
             Static("Search:"),
             Input(placeholder="query", id="yt_search_q"),
             Button("Search", id="yt_search"),
+            Static("Download (yt-dlp):"),
+            Input(placeholder="video url", id="yt_dl_url"),
+            Input(placeholder="output dir", id="yt_dl_out"),
+            Button("Download", id="yt_download"),
+            Static("GIF -> MP4 (for upload):"),
+            Input(placeholder="gif path", id="gif2mp4_src"),
+            Input(placeholder="mp4 output", id="gif2mp4_out"),
+            Button("Convert", id="gif2mp4_btn"),
             RichLog(id="yt_log", markup=True),
         )
 
@@ -370,6 +379,27 @@ class TermvidApp(App):
     def _do_upload(self, fpath, title, desc, priv):
         ok, res = upload_video(fpath, title, desc, priv)
         self.call_from_thread(self._log, "yt_log", ("uploaded: " + str(res.get("id") if isinstance(res, dict) else res) if ok else ("upload failed: " + str(res))))
+
+    @on(Button.Pressed, "#yt_download")
+    def yt_download(self, event):
+        url = self.query_one("#yt_dl_url", Input).value.strip()
+        out = self.query_one("#yt_dl_out", Input).value.strip() or "."
+        if not url:
+            self._log("yt_log", "Enter a URL.")
+            return
+        self._log("yt_log", f"Downloading {url}...")
+        self.run_worker(lambda: self._do_download(url, out), thread=True)
+
+    def _do_download(self, url, out):
+        ok, res = download(url, out)
+        self.call_from_thread(self._log, "yt_log", ("downloaded to " + str(res) if ok else ("download failed: " + str(res))))
+
+    @on(Button.Pressed, "#gif2mp4_btn")
+    def gif2mp4(self, event):
+        src = self.query_one("#gif2mp4_src", Input).value.strip()
+        out = self.query_one("#gif2mp4_out", Input).value.strip() or "out.mp4"
+        ok, res = gif_to_mp4(src, out)
+        self._log("yt_log", ("converted: " + str(res) if ok else ("failed: " + str(res))))
 
     @on(Button.Pressed, "#yt_search")
     def yt_search(self, event):

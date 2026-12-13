@@ -17,6 +17,7 @@ from .auth import (load_client, save_client, is_logged_in, account_info,
 from .youtube import (channel_info, post_comment, upload_video, list_my_videos,
                       search_videos)
 from .gifmaker import make_gif
+from .ytdown import download, gif_to_mp4, have_ytdlp
 
 
 def main(argv=None):
@@ -85,6 +86,10 @@ def main(argv=None):
     g.add_argument("--duration", type=float, default=5.0)
     g.add_argument("--fps", type=int, default=15)
     g.add_argument("--width", type=int, default=480)
+
+    d = sub.add_parser("download", help="Download a video with yt-dlp")
+    d.add_argument("url")
+    d.add_argument("-o", "--output", default=".")
 
     args = parser.parse_args(argv)
     ensure_dirs()
@@ -240,6 +245,11 @@ def main(argv=None):
     if args.cmd == "gif":
         ok, res = make_gif(args.source, args.output, args.start, args.duration, args.fps, args.width)
         print("made:", res) if ok else print("failed:", res)
+        return 0 if ok else 1
+
+    if args.cmd == "download":
+        ok, res = download(args.url, args.output)
+        print("downloaded to:", res) if ok else print("failed:", res)
         return 0 if ok else 1
 
     return 0
