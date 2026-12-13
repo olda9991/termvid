@@ -10,6 +10,13 @@ from .themes import (ensure_default, list_themes, load_theme, save_theme,
                      delete_theme)
 from .player import play
 from .wallpaper import set_wallpaper, stop_wallpaper
+from .auth import (load_client, save_client, is_logged_in, account_info,
+                   build_auth_url, exchange_code, clear_token,
+                   browser_cookie_paths, import_firefox_cookies,
+                   import_cookies_file, cookies_path)
+from .youtube import (channel_info, post_comment, upload_video, list_my_videos,
+                      search_videos)
+from .gifmaker import make_gif
 
 
 def main(argv=None):
@@ -47,16 +54,55 @@ def main(argv=None):
     c.add_argument("--set-mode", choices=["tct", "caca"], help="Set default play mode")
     c.add_argument("--set-loop", choices=["on", "off"], help="Set default loop")
 
+    sub.add_parser("ui", help="Launch the interactive TUI")
+
+    a = sub.add_parser("account", help="Account login/cookies")
+    as_ = a.add_subparsers(dest="account_cmd")
+    al = as_.add_parser("login", help="Login with Google (prints URL)")
+    al.add_argument("--client-id", help="Google OAuth client id")
+    al.add_argument("--client-secret", help="Google OAuth client secret")
+    as_.add_parser("status", help="Show account status")
+    as_.add_parser("logout", help="Log out")
+    ai = as_.add_parser("import-cookies", help="Import browser cookies")
+    ai.add_argument("--file", help="cookies.txt path")
+    ac = as_.add_parser("submit-code", help="Submit OAuth code")
+    ac.add_argument("code")
+
+    cm = sub.add_parser("comment", help="Post a comment on a YouTube video")
+    cm.add_argument("video_id")
+    cm.add_argument("text")
+
+    up = sub.add_parser("upload", help="Upload a video to YouTube")
+    up.add_argument("file")
+    up.add_argument("--title", default="termvid upload")
+    up.add_argument("--description", default="")
+    up.add_argument("--privacy", choices=["private", "unlisted", "public"], default="private")
+
+    g = sub.add_parser("gif", help="Make a GIF from a video")
+    g.add_argument("source")
+    g.add_argument("-o", "--output", default="out.gif")
+    g.add_argument("--start", type=float, default=0.0)
+    g.add_argument("--duration", type=float, default=5.0)
+    g.add_argument("--fps", type=int, default=15)
+    g.add_argument("--width", type=int, default=480)
+
     args = parser.parse_args(argv)
     ensure_dirs()
     ensure_default()
 
     if args.cmd is None:
+        if sys.stdin.isatty():
+            from .tui import run
+            return run() or 0
         print(banner())
         print()
-        print("Commands: play, theme, wallpaper, config")
+        print("Commands: play, theme, wallpaper, config, ui, account, comment, upload, gif")
         print("Run 'termvid <command> --help' for details.")
         return 0
+
+    if args.cmd == "ui":
+        from .tui import run
+        return run() or 0
 
     if args.cmd == "play":
         return play(args.source, mode=args.mode, loop=args.loop, theme_name=args.theme)
@@ -120,6 +166,81 @@ def main(argv=None):
         save_config(cfg)
         print(json.dumps(cfg, indent=2))
         return 0
+
+    if args.cmd == "account":
+        if args.account_cmd == "login":
+            if args.client_id and args.client_secret:
+                save_client(args.client_id, args.client_secret)
+            client = load_client()
+            if not client:
+                print("Provide --client-id and --client-secret")
+                return 1
+            print("Open this URL in your browser:")
+            print(build_auth_url(client["client_id"]))
+            print("Then run: termvid account submit-code <code>")
+            return 0
+        if args.account_cmd == "submit-code":
+            client = load_client()
+            if not client:
+                print("No client credentials saved.")
+                return 1
+            try:
+                from .auth import save_token
+                tok = exchange_code(client["client_id"], client["client_secret"], args.code)
+                save_token(tok)
+                print("Login successful.")
+                info = account_info()
+                if info:
+                    print(json.dumps(info, indent=2))
+                return 0
+            except Exception as e:
+                print("Login failed:", e)
+                return 1
+        if args.account_cmd == "status":
+            print("logged in" if is_logged_in() else "not logged in")
+            info = account_info()
+            if info:
+                print(json.dumps(info, indent=2))
+            # cookies
+            paths = browser_cookie_paths()
+            print("browser cookie DBs:", paths)
+            cp = cookies_path()
+            print("cookies file:", cp)
+            return 0
+        if args.account_cmd == "logout":
+            clear_token()
+            print("Logged out.")
+            return 0
+        if args.account_cmd == "import-cookies":
+            if args.file:
+                n = import_cookies_file(args.file)
+                print("imported bytes:", n)
+                return 0
+            paths = browser_cookie_paths()
+            for kind, p in paths:
+                if kind == "firefox":
+                    n = import_firefox_cookies(p)
+                    print(f"imported {n} cookies from {p}")
+                    return 0
+            print("No supported browser cookie DB found.")
+            return 1
+        print("Use: account login|status|logout|import-cookies|submit-code")
+        return 0
+
+    if args.cmd == "comment":
+        ok, res = post_comment(args.video_id, args.text)
+        print("posted" if ok else res)
+        return 0 if ok else 1
+
+    if args.cmd == "upload":
+        ok, res = upload_video(args.file, args.title, args.description, args.privacy)
+        print("uploaded:", res.get("id") if isinstance(res, dict) else res) if ok else print("failed:", res)
+        return 0 if ok else 1
+
+    if args.cmd == "gif":
+        ok, res = make_gif(args.source, args.output, args.start, args.duration, args.fps, args.width)
+        print("made:", res) if ok else print("failed:", res)
+        return 0 if ok else 1
 
     return 0
 
