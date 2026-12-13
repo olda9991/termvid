@@ -1,0 +1,12 @@
+{
+  "name": "neon",
+  "colors": {
+    "fg": "#00ff00",
+    "bg": "#000000",
+    "accent": "#ff00ff",
+    "border": "#00ffff",
+    "success": "#ffff00",
+    "error": "#ff0040"
+  },
+  "play_mode": "caca"
+}

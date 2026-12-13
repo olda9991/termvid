@@ -1,0 +1,12 @@
+{
+  "name": "default",
+  "colors": {
+    "fg": "#e6e6e6",
+    "bg": "#1e1e1e",
+    "accent": "#5fd7ff",
+    "border": "#555555",
+    "success": "#5fff87",
+    "error": "#ff5f5f"
+  },
+  "play_mode": "tct"
+}
